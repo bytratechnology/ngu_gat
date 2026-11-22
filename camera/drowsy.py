@@ -27,8 +27,8 @@ MAR_YAWN = 0.6
 YAWN_MIN_S = 1.0          # mieng mo rong >= 1 s la 1 lan ngap -> bao ngay
 YAWN_WINDOW_S = 60
 YAWN_RECENT_S = 10
-HEAD_DOWN_DEG = 45        # cui dau >= 45 do so voi tu the binh thuong -> canh bao
-HEAD_DOWN_MIN_S = 0.5
+HEAD_DOWN_DEG = 15        # gat nhe >= 15 do so voi tu the binh thuong -> canh bao
+HEAD_DOWN_MIN_S = 0.3
 HEAD_LOST_MAX_S = 10      # mat mat khi dang cui dau = guc dau, van canh bao toi da 10 s
 ALERT_HOLD_S = 5
 BLINK_MAX_S = 0.5
@@ -242,7 +242,7 @@ class EyeTracker:
         _, fy, fz = lm3[FOREHEAD]
         _, cy, cz = lm3[CHIN]
         raw = float(np.degrees(np.arctan2(cz - fz, cy - fy)))
-        self.pitch = raw if self.pitch is None else 0.7 * self.pitch + 0.3 * raw
+        self.pitch = raw if self.pitch is None else 0.5 * self.pitch + 0.5 * raw
         pitch = 0.0
         if len(self.pitch_history) >= CALIB_FRAMES:
             pitch = self.pitch - float(np.median(self.pitch_history))
@@ -338,6 +338,7 @@ def main():
     yawn_since, yawn_counted = None, False
     yawn_times = collections.deque()
     head_down, head_down_since, lost_head_down = False, None, False
+    nodding = False
     held_level, held_until = 0, 0.0
     last_face = 0.0
     level_sent, last_send = -1, 0.0
@@ -384,8 +385,8 @@ def main():
                 cv2.circle(frame, (px, py), 3, mouth_color, -1)
             if eyes_tracker.calibrating:
                 eyes_closed = None
-        elif head_down:
-            lost_head_down = True
+        elif nodding:
+            lost_head_down = True   # dang cui + nham mat thi mat mat = guc han
 
         no_face_for = now - last_face
         head_lost = lost_head_down and no_face_for <= HEAD_LOST_MAX_S
@@ -394,7 +395,7 @@ def main():
             # Khong co nguoi: dung nhan dien, xoa trang thai, khong canh bao
             eye_log.clear()
             closed_since, yawn_since, yawn_counted = None, None, False
-            head_down, head_down_since, lost_head_down = False, None, False
+            head_down, head_down_since, lost_head_down, nodding = False, None, False, False
             held_level, held_until = 0, 0.0
 
         if eyes_closed is not None:
@@ -404,6 +405,9 @@ def main():
             eye_log.popleft()
         perclos = sum(c for _, c in eye_log) / len(eye_log) if eye_log else 0.0
         closed_for = now - closed_since if closed_since else 0.0
+        if found:
+            # Ngu gat = cui dau VA nham mat (qua 1 lan chop). Chi nhin xuong, mat van mo -> khong bao.
+            nodding = head_down and bool(eyes_closed) and closed_for >= BLINK_MAX_S
         while yawn_times and now - yawn_times[0] > YAWN_WINDOW_S:
             yawn_times.popleft()
         yawns = len(yawn_times)
@@ -420,10 +424,9 @@ def main():
         conditions = [
             (3, closed_for >= th["danger_s"], f"nham mat {closed_for:.1f}s"),
             (3, head_lost, "guc dau (mat khoi camera)"),
-            (3, head_down and bool(eyes_closed), "cui dau + nham mat"),
+            (3, nodding, f"ngu gat: cui dau {pitch or 0:.0f} do + nham mat"),
             (3, closed_for >= th["closed_s"] and hr_low, "nham mat + nhip tim thap"),
             (2, closed_for >= th["closed_s"], f"nham mat {closed_for:.1f}s"),
-            (2, head_down and not head_lost, f"cui dau {pitch or 0:.0f} do"),
             (2, yawns >= 2, f"ngap {yawns} lan/phut"),
             (1, yawn_recent, "vua ngap"),
             (1, hr_low, f"nhip tim thap ({hr})"),

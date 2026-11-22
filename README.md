@@ -48,10 +48,10 @@ Bỏ `--port` để chạy riêng camera. Khi chương trình camera đang chạ
 | Mức | Điều kiện (chỉ cần một) | Âm thanh |
 |---|---|---|
 | 1 · Nhắc nhở | Vừa ngáp (mỗi lần ngáp báo ngay) · nhịp tim thấp | `warning1.mp3`, 1 lần mỗi lần ngáp |
-| 2 · Cảnh báo | Nhắm mắt ≥ 2 s · cúi đầu ≥ 45° · ngáp ≥ 2 lần/phút | `warning2.mp3`, lặp sau 8 s |
-| 3 · Nguy hiểm | Nhắm mắt ≥ 4 s (≥ 3 s nếu từ 50 tuổi) · cúi đầu khi nhắm mắt · gục đầu mất khỏi camera · nhắm ≥ 2 s + nhịp tim thấp | `warning3.mp3`, lặp sau 1,5 s |
+| 2 · Cảnh báo | Nhắm mắt ≥ 2 s · ngáp ≥ 2 lần/phút | `warning2.mp3`, lặp sau 8 s |
+| 3 · Nguy hiểm | Nhắm mắt ≥ 4 s (≥ 3 s nếu từ 50 tuổi) · ngủ gật: cúi đầu (gật nhẹ ≥ 15°) và nhắm mắt quá 0,5 s · đang ngủ gật thì mất khỏi camera (gục đầu) · nhắm ≥ 2 s + nhịp tim thấp | `warning3.mp3`, lặp sau 1,5 s |
 
-Chỉ nhận diện và cảnh báo khi có người trước camera: không thấy mặt quá 1 giây thì tạm dừng, xoá trạng thái và tắt cảnh báo (trừ khi đang cúi đầu rồi mất mặt, coi là gục đầu, vẫn cảnh báo tối đa 10 s). Góc cúi đầu tính so với tư thế bình thường lúc mới ngồi vào, nên phải nhìn thẳng vài giây đầu. PERCLOS (tỉ lệ thời gian nhắm mắt trong 30 giây) chỉ hiển thị, không dùng để cảnh báo. Nhịp tim thấp: giảm ≥ 12% so với nhịp nền (trung vị 20 lần đo đầu) hoặc dưới ngưỡng bình thường.
+Chỉ nhận diện và cảnh báo khi có người trước camera: không thấy mặt quá 1 giây thì tạm dừng, xoá trạng thái và tắt cảnh báo (trừ khi đang cúi đầu nhắm mắt rồi mất mặt, coi là gục đầu, vẫn cảnh báo tối đa 10 s). Chỉ cúi đầu nhìn xuống mà mắt vẫn mở thì không cảnh báo. Góc cúi đầu tính so với tư thế bình thường lúc mới ngồi vào, nên phải nhìn thẳng vài giây đầu. PERCLOS (tỉ lệ thời gian nhắm mắt trong 30 giây) chỉ hiển thị, không dùng để cảnh báo. Nhịp tim thấp: giảm ≥ 12% so với nhịp nền (trung vị 20 lần đo đầu) hoặc dưới ngưỡng bình thường.
 
 ## Giao thức Serial
 
