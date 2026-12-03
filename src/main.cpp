@@ -19,15 +19,17 @@
 #define I2S_LRC 25
 #define I2S_DIN 22
 
-#define SD_SCK 18
-#define SD_MISO 19
-#define SD_MOSI 23
-#define SD_CS 5
+#define SD_SCK 14
+#define SD_MISO 27
+#define SD_MOSI 13
+#define SD_CS 33
 
 #define SENSOR_REPORT_MS 1000
 #define ALERT_TIMEOUT_MS 3000
 #define MAX_ALERT_LEVEL 3
-#define AUDIO_GAIN 0.1
+#define VOLUME_MAX 10
+#define VOLUME_DEFAULT 3
+#define GAIN_PER_STEP 0.04f   // muc 3 ~ 0.12 (gan muc cu 0.1), muc 10 = 0.4
 const uint32_t REPEAT_GAP_MS[MAX_ALERT_LEVEL + 1] = {0, 0, 8000, 1500};
 
 #define POLL_INTERVAL_MS 500
@@ -96,6 +98,7 @@ volatile bool linkSensorOk = false;
 volatile uint32_t lastLinkMs = 0;
 volatile int audioRequest = 0;
 volatile bool audioPlaying = false;
+volatile int volumeLevel = VOLUME_DEFAULT;
 uint32_t lastAudioEndMs = 0;
 
 struct Status {
@@ -104,58 +107,71 @@ struct Status {
   bool normal;
 };
 
+// Bang nhip tim nghi theo tuoi + gioi tinh (Resting Heart Rate Chart).
+// Moi dong: can duoi muc "Van dong vien", roi can tren cua 6 muc:
+// VDV, Rat tot, Tot, Kha, Trung binh, Duoi TB. Tren muc Duoi TB = Kem (Nhanh).
+struct HeartRow {
+  int maxAge;
+  int athleteLow;
+  int upper[6];
+};
+const HeartRow HEART_MEN[] = {
+  {25, 49, {55, 61, 65, 69, 73, 81}},
+  {35, 49, {54, 61, 65, 70, 74, 81}},
+  {45, 50, {56, 62, 66, 70, 75, 82}},
+  {55, 50, {57, 63, 67, 71, 76, 83}},
+  {65, 51, {56, 61, 67, 71, 75, 81}},
+  {200, 50, {55, 61, 65, 69, 73, 79}},
+};
+const HeartRow HEART_WOMEN[] = {
+  {25, 54, {60, 65, 69, 73, 78, 84}},
+  {35, 54, {59, 64, 68, 72, 76, 82}},
+  {45, 54, {59, 64, 69, 73, 78, 84}},
+  {55, 54, {60, 65, 69, 73, 77, 83}},
+  {65, 54, {59, 64, 68, 73, 77, 83}},
+  {200, 54, {59, 64, 68, 72, 76, 84}},
+};
+// Nhan dung chung voi chuong trinh camera (camera/drowsy.py HEART_LABELS)
+const char *HEART_LABELS[] = {"Thap", "VDV", "Rat tot", "Tot", "Kha",
+                              "Trung binh", "Hoi nhanh", "Nhanh"};
+int driverSex = 0;  // 0 = chua biet (dung bang nam), 1 = nam, 2 = nu
+
+const HeartRow &heartRow() {
+  const HeartRow *table = driverSex == 2 ? HEART_WOMEN : HEART_MEN;
+  for (int i = 0; i < 6; i++) {
+    if (driverAge <= table[i].maxAge) return table[i];
+  }
+  return table[5];
+}
+
 struct HeartRange {
-  int minAge;
   int low;
   int high;
 };
-const HeartRange HEART_RANGES[] = {
-  {1, 80, 130},
-  {3, 80, 120},
-  {5, 75, 115},
-  {7, 70, 110},
-  {10, 60, 100},
-};
-
-HeartRange heartRangeForAge(int age) {
-  HeartRange range = HEART_RANGES[sizeof(HEART_RANGES) / sizeof(HEART_RANGES[0]) - 1];
-  if (age <= 0) return range;
-  for (const HeartRange &r : HEART_RANGES) {
-    if (age >= r.minAge) range = r;
-  }
-  return range;
+// Binh thuong = tu muc VDV den het muc Trung binh
+HeartRange heartRangeForAge(int) {
+  const HeartRow &r = heartRow();
+  return {r.athleteLow, r.upper[4]};
 }
 
-int maxHeartRate(int age) {
-  return 220 - (age > 0 ? age : 30);
+int heartLevel(int bpm) {
+  const HeartRow &r = heartRow();
+  if (bpm < r.athleteLow) return 0;
+  for (int i = 0; i < 6; i++) {
+    if (bpm <= r.upper[i]) return i + 1;
+  }
+  return 7;
 }
 
 Status classifyHeartRate(int bpm) {
   static char fullText[64];
   HeartRange r = heartRangeForAge(driverAge);
-  int danger = maxHeartRate(driverAge) * 85 / 100;
-  char ageText[16];
-  snprintf(ageText, sizeof(ageText), driverAge > 0 ? "tuoi %d" : "nguoi lon",
-           driverAge);
-
-  if (bpm < r.low) {
-    snprintf(fullText, sizeof(fullText), "Nhip tim cham (< %d BPM, %s)", r.low,
-             ageText);
-    return {"Cham", fullText, false};
-  }
-  if (bpm <= r.high) {
-    snprintf(fullText, sizeof(fullText), "Binh thuong (%d-%d BPM, %s)", r.low,
-             r.high, ageText);
-    return {"Binh thuong", fullText, true};
-  }
-  if (bpm < danger) {
-    snprintf(fullText, sizeof(fullText), "Nhip tim nhanh (> %d BPM, %s)", r.high,
-             ageText);
-    return {"Nhanh", fullText, false};
-  }
-  snprintf(fullText, sizeof(fullText),
-           "Rat nhanh (>= %d BPM = 85%% nhip toi da, %s)", danger, ageText);
-  return {"Rat nhanh", fullText, false};
+  int level = heartLevel(bpm);
+  snprintf(fullText, sizeof(fullText), "%s (binh thuong %d-%d BPM, %s %s)",
+           HEART_LABELS[level], r.low, r.high,
+           driverSex == 2 ? "nu" : driverSex == 1 ? "nam" : "?",
+           driverAge > 0 ? String(driverAge).c_str() : "--");
+  return {HEART_LABELS[level], fullText, level >= 1 && level <= 5};
 }
 
 Status classifySpO2(int spo2) {
@@ -466,7 +482,8 @@ bool findWarningFile(int level, char *path, size_t len) {
 void audioTask(void *) {
   AudioOutputI2S *out = new AudioOutputI2S();
   out->SetPinout(I2S_BCLK, I2S_LRC, I2S_DIN);
-  out->SetGain(AUDIO_GAIN);
+  int appliedVolume = volumeLevel;
+  out->SetGain(appliedVolume * GAIN_PER_STEP);
   AudioGeneratorMP3 *mp3 = nullptr;
   AudioFileSourceSD *file = nullptr;
   AudioFileSourceBuffer *buffer = nullptr;
@@ -481,6 +498,10 @@ void audioTask(void *) {
   };
 
   while (true) {
+    if (appliedVolume != volumeLevel) {
+      appliedVolume = volumeLevel;
+      out->SetGain(appliedVolume * GAIN_PER_STEP);
+    }
     int request = audioRequest;
     if (request != 0) {
       stop();
@@ -566,6 +587,28 @@ void handleCommand(const char *cmd) {
         showAlert();
       }
     }
+  } else if (strcmp(cmd, "@VOL?") == 0) {
+    Serial.printf("@VOL,%d\n", volumeLevel);
+  } else if (sscanf(cmd, "@VOL,%d", &value) == 1) {
+    value = constrain(value, 0, VOLUME_MAX);
+    volumeLevel = value;
+    prefs.putUChar("volume", value);
+    Serial.printf("@VOL,%d\n", value);
+    char line[20];
+    snprintf(line, sizeof(line), "%d / %d", value, VOLUME_MAX);
+    if (alertLevel == 0) {
+      showMessage("Am luong", line);
+      playWarning(1);   // phat thu de nghe muc moi
+    }
+  } else if (sscanf(cmd, "@SEX,%d", &value) == 1) {
+    value = constrain(value, 0, 2);
+    if (value != driverSex) {
+      driverSex = value;
+      Serial.printf("Gioi tinh: %s -> nhip tim binh thuong %d-%d BPM\n",
+                    driverSex == 2 ? "nu" : "nam", heartRangeForAge(driverAge).low,
+                    heartRangeForAge(driverAge).high);
+      if (alertLevel == 0 && sensorReady) updateDisplay();
+    }
   } else if (sscanf(cmd, "@AGE,%d", &value) == 1) {
     if (value != driverAge) {
       driverAge = value;
@@ -644,10 +687,23 @@ void setup() {
   showMessage("Khoi dong...", "Cho ESP32-C3");
 
   prefs.begin("oximeter", false);
+  volumeLevel = constrain(prefs.getUChar("volume", VOLUME_DEFAULT), 0, VOLUME_MAX);
+  Serial.printf("Am luong: %d/%d\n", volumeLevel, VOLUME_MAX);
 
   SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
-  sdReady = SD.begin(SD_CS, SPI, 4000000);
-  Serial.println(sdReady ? "The nho OK" : "Khong doc duoc the nho - canh bao khong co tieng");
+  delay(100);                        // cho the nho on dinh nguon
+  const uint32_t sdFreqs[] = {4000000, 1000000, 400000};
+  for (uint32_t f : sdFreqs) {
+    for (int attempt = 0; attempt < 2 && !sdReady; attempt++) {
+      sdReady = SD.begin(SD_CS, SPI, f);
+      if (!sdReady) { SD.end(); delay(200); }
+    }
+    if (sdReady) {
+      Serial.printf("The nho OK (SPI %lu kHz)\n", (unsigned long)(f / 1000));
+      break;
+    }
+  }
+  if (!sdReady) Serial.println("Khong doc duoc the nho - canh bao khong co tieng");
   xTaskCreatePinnedToCore(audioTask, "audio", 8192, nullptr, 2, nullptr, 0);
 
   if (!linkBegin(onLinkRecv)) {

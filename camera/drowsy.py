@@ -39,25 +39,61 @@ HR_BASELINE_N = 20
 NO_FACE_GRACE_S = 1.0     # mat mat qua 1 s = khong co nguoi -> dung nhan dien, tat canh bao
 
 
-HEART_RANGES = [(1, 80, 130), (3, 80, 120), (5, 75, 115), (7, 70, 110), (10, 60, 100)]
+VOLUME_MAX = 10
+
+# Bang nhip tim nghi theo tuoi + gioi tinh (Resting Heart Rate Chart).
+# (tuoi toi da, can duoi VDV, [can tren: VDV, Rat tot, Tot, Kha, Trung binh, Duoi TB]); tren nua = Kem.
+# PHAI giong het HEART_MEN / HEART_WOMEN trong src/main.cpp de chu tren OLED va laptop khop nhau.
+HEART_MEN = [
+    (25, 49, [55, 61, 65, 69, 73, 81]),
+    (35, 49, [54, 61, 65, 70, 74, 81]),
+    (45, 50, [56, 62, 66, 70, 75, 82]),
+    (55, 50, [57, 63, 67, 71, 76, 83]),
+    (65, 51, [56, 61, 67, 71, 75, 81]),
+    (200, 50, [55, 61, 65, 69, 73, 79]),
+]
+HEART_WOMEN = [
+    (25, 54, [60, 65, 69, 73, 78, 84]),
+    (35, 54, [59, 64, 68, 72, 76, 82]),
+    (45, 54, [59, 64, 69, 73, 78, 84]),
+    (55, 54, [60, 65, 69, 73, 77, 83]),
+    (65, 54, [59, 64, 68, 73, 77, 83]),
+    (200, 54, [59, 64, 68, 72, 76, 84]),
+]
+HEART_LABELS = ["Thap", "VDV", "Rat tot", "Tot", "Kha", "Trung binh", "Hoi nhanh", "Nhanh"]
+SEX_NAMES = {0: "?", 1: "nam", 2: "nu"}
 
 
-def heart_range_for_age(age):
-    low, high = HEART_RANGES[-1][1:]
-    if age:
-        for min_age, lo, hi in HEART_RANGES:
-            if age >= min_age:
-                low, high = lo, hi
-    return low, high
+def heart_row(age, sex):
+    table = HEART_WOMEN if sex == 2 else HEART_MEN
+    for row in table:
+        if (age or 0) <= row[0]:
+            return row
+    return table[-1]
 
 
-def classify_heart_rate(hr, age):
-    low, high = heart_range_for_age(age)
+def heart_range_for_age(age, sex=0):
+    """Binh thuong = tu muc VDV den het muc Trung binh."""
+    _, low, upper = heart_row(age, sex)
+    return low, upper[4]
+
+
+def heart_level(hr, age, sex=0):
+    _, low, upper = heart_row(age, sex)
     if hr < low:
-        return "Cham"
-    if hr <= high:
-        return "Binh thuong"
-    return "Nhanh" if hr < (220 - (age or 30)) * 0.85 else "Rat nhanh"
+        return 0
+    for i, u in enumerate(upper):
+        if hr <= u:
+            return i + 1
+    return 7
+
+
+def classify_heart_rate(hr, age, sex=0):
+    return HEART_LABELS[heart_level(hr, age, sex)]
+
+
+def heart_is_normal(hr, age, sex=0):
+    return 1 <= heart_level(hr, age, sex) <= 5
 
 
 def classify_spo2(spo2):
@@ -90,12 +126,24 @@ class HeartRateLink:
         self.history = []
         self.sensor = None
         self.sensor_time = 0.0
+        self.volume = None
         if self.ser:
             threading.Thread(target=self._reader, daemon=True).start()
 
     def _reader(self):
-        while True:
-            line = self.ser.readline().decode(errors="ignore").strip()
+        while self.ser:
+            try:
+                line = self.ser.readline().decode(errors="ignore").strip()
+            except (serial.SerialException, OSError, TypeError, AttributeError):
+                print("Mat ket noi ESP32 (rut USB / sut nguon?) - tiep tuc chay rieng camera")
+                self.ser = None
+                break
+            if line.startswith("@VOL,"):
+                try:
+                    self.volume = int(line.split(",")[1])
+                except ValueError:
+                    pass
+                continue
             if line.startswith("@SENSOR,"):
                 try:
                     st, live_hr, live_spo2, res_hr, res_spo2, count = map(int, line.split(",")[1:7])
@@ -132,7 +180,10 @@ class HeartRateLink:
 
     def send(self, msg):
         if self.ser:
-            self.ser.write((msg + "\n").encode())
+            try:
+                self.ser.write((msg + "\n").encode())
+            except (serial.SerialException, OSError):
+                self.ser = None
 
 
 class AgeModel:
@@ -186,6 +237,32 @@ class AgeEstimator:
         if len(self.ages) < 5:
             return None
         return int(round(statistics.median(self.ages)))
+
+
+class GenderEstimator:
+    """Gioi tinh tu genderage.onnx (InsightFace): out[0][:2] = (nu, nam)."""
+
+    def __init__(self):
+        self.net = cv2.dnn.readNetFromONNX(AGE_MODEL) if os.path.exists(AGE_MODEL) else None
+        self.votes = collections.deque(maxlen=30)
+
+    def update(self, frame, box):
+        if self.net is None:
+            return
+        x, y, w, h = box
+        scale = 96 / (max(w, h) * 1.5)
+        cx, cy = x + w / 2, y + h / 2
+        m = np.float32([[scale, 0, 48 - cx * scale], [0, scale, 48 - cy * scale]])
+        face = cv2.warpAffine(frame, m, (96, 96))
+        self.net.setInput(cv2.dnn.blobFromImage(face, 1.0, (96, 96), (0, 0, 0), swapRB=True))
+        out = self.net.forward()[0]
+        self.votes.append(1 if out[1] > out[0] else 2)
+
+    def sex(self):
+        if len(self.votes) < 5:
+            return 0
+        males = sum(v == 1 for v in self.votes)
+        return 1 if males * 2 >= len(self.votes) else 2
 
 
 def eye_aspect_ratio(pts):
@@ -273,10 +350,14 @@ def find_esp32_port():
     return None
 
 
-def draw_sensor_panel(frame, link, age, port):
+def draw_sensor_panel(frame, link, age, sex, port):
     sensor = link.sensor_status()
-    low, high = heart_range_for_age(age)
+    low, high = heart_range_for_age(age, sex)
     lines = [("CAM BIEN MAX30102", (255, 255, 255))]
+    if port:
+        vol = link.volume
+        lines.append((f"Am luong loa: {vol if vol is not None else '--'}/{VOLUME_MAX}  (phim + / -)",
+                      (255, 220, 0)))
     if not port:
         lines.append(("Chua ket noi ESP32 (--port)", (160, 160, 160)))
     elif sensor is None:
@@ -290,13 +371,14 @@ def draw_sensor_panel(frame, link, age, port):
         spo2 = sensor["live_spo2"] if st in (1, 2) else sensor["result_spo2"]
         tag = "tam" if st in (1, 2) else "ket qua"
         if hr:
-            hr_state = classify_heart_rate(hr, age)
-            ok = hr_state == "Binh thuong"
+            hr_state = classify_heart_rate(hr, age, sex)
+            ok = heart_is_normal(hr, age, sex)
             lines.append((f"Nhip tim: {hr} BPM ({tag}) - {hr_state}",
                           (0, 200, 0) if ok else (0, 0, 255)))
         else:
             lines.append(("Nhip tim: --", (200, 200, 200)))
-        lines.append((f"  Binh thuong theo tuoi {age or '--'}: {low}-{high} BPM", (200, 200, 200)))
+        lines.append((f"  Binh thuong ({SEX_NAMES[sex]}, tuoi {age or '--'}): {low}-{high} BPM",
+                      (200, 200, 200)))
         if spo2:
             spo2_state = classify_spo2(spo2)
             ok = spo2_state == "Binh thuong"
@@ -327,10 +409,12 @@ def main():
     eyes_tracker = EyeTracker()
     print("Dang tai mo hinh tuoi", args.age_model, "...")
     ager = AgeModel() if args.age_model == "agemodel" else AgeEstimator()
+    gender = GenderEstimator()
     if args.port == "auto":
         args.port = find_esp32_port()
         print("ESP32:", args.port or "khong tim thay - chi chay camera")
     link = HeartRateLink(args.port)
+    link.send("@VOL?")
     cap = cv2.VideoCapture(args.camera)
 
     eye_log = collections.deque()
@@ -375,6 +459,7 @@ def main():
 
             if frame_no % 5 == 0:
                 ager.update(frame, box)
+                gender.update(frame, box)
             x, y, w, h = box
             cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 1)
             eye_color = (0, 0, 255) if eyes_closed else (255, 200, 0)
@@ -414,12 +499,13 @@ def main():
         yawn_recent = bool(yawn_times) and now - yawn_times[-1] < YAWN_RECENT_S
 
         age = ager.age()
+        sex = gender.sex()
         th = thresholds_for_age(age)
         hr, base = link.current(), link.baseline()
         spo2 = link.current_spo2()
         hr_low = hr is not None and (
             (base is not None and hr < base * th["hr_drop"])
-            or hr < heart_range_for_age(age)[0])
+            or hr < heart_range_for_age(age, sex)[0])
 
         conditions = [
             (3, closed_for >= th["danger_s"], f"nham mat {closed_for:.1f}s"),
@@ -452,13 +538,17 @@ def main():
             link.send(f"@ALERT,{level}")
             if age:
                 link.send(f"@AGE,{age}")
+            if sex:
+                link.send(f"@SEX,{sex}")
+            if link.volume is None:
+                link.send("@VOL?")   # ESP32 co the vua khoi dong lai khi mo cong, hoi lai
             level_sent, last_send = level, now
 
         color = [(0, 200, 0), (0, 220, 255), (0, 120, 255), (0, 0, 255)][level]
         info = [
-            f"Tuoi: {age or '--'}  HR: {hr or '--'} (nen {base or '--'})"
-            + (f" - {classify_heart_rate(hr, age)} "
-               f"[{'-'.join(map(str, heart_range_for_age(age)))}]" if hr else "")
+            f"Tuoi: {age or '--'} ({SEX_NAMES[sex]})  HR: {hr or '--'} (nen {base or '--'})"
+            + (f" - {classify_heart_rate(hr, age, sex)} "
+               f"[{'-'.join(map(str, heart_range_for_age(age, sex)))}]" if hr else "")
             + f"  SpO2: {spo2 or '--'}%" + (f" - {classify_spo2(spo2)}" if spo2 else ""),
             f"EAR: {ear:.2f}/{eyes_tracker.threshold:.2f}  Chop mat: {eyes_tracker.blinks}"
             if ear is not None else "Khong thay mat",
@@ -475,10 +565,18 @@ def main():
         ]
         for i, text in enumerate(info):
             cv2.putText(frame, text, (10, 25 + 25 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-        draw_sensor_panel(frame, link, age, args.port)
+        draw_sensor_panel(frame, link, age, sex, args.port)
         cv2.imshow("Canh bao ngu gat", frame)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord("q"):
             break
+        if key in (ord("+"), ord("="), ord("-"), ord("_")) and link.ser:
+            step = 1 if key in (ord("+"), ord("=")) else -1
+            if link.volume is None:
+                link.send("@VOL?")
+            else:
+                link.volume = max(0, min(VOLUME_MAX, link.volume + step))
+                link.send(f"@VOL,{link.volume}")
 
     link.send("@ALERT,0")
     cap.release()

@@ -14,7 +14,7 @@ Phát hiện tài xế buồn ngủ bằng webcam (mắt, ngáp, cúi đầu) k�
 | MAX30102 (DFRobot SEN0344) | I2C, nối vào **ESP32-C3** | SDA 6 · SCL 7 | 3.3V |
 | OLED 1.3" SH1106 | I2C bus 2 | SDA 16 · SCL 17 | 3.3V |
 | MAX98357A + loa | I2S | BCLK 26 · LRC 25 · DIN 22 | 5V |
-| Micro SD | SPI | SCK 18 · MISO 19 · MOSI 23 · CS 5 | 3.3V |
+| Micro SD | SPI | SCK 14 · MISO 27 · MOSI 13 · CS 33 | 3.3V (module có IC hạ áp: 5V) |
 
 OLED, loa và thẻ nhớ nối vào ESP32 master, mọi GND nối chung. ESP32-C3 cấp nguồn riêng (USB hoặc pin), không cần dây nối với master. Thẻ nhớ định dạng FAT32, chứa `warning1.mp3`, `warning2.mp3`, `warning3.mp3` trong thư mục `/AUDIO` (hoặc ở gốc thẻ).
 
@@ -23,7 +23,6 @@ OLED, loa và thẻ nhớ nối vào ESP32 master, mọi GND nối chung. ESP32-
 ```bash
 pio run -e esp32dev -t upload                   # ESP32 master
 pio run -e sensor_c3 -t upload -t monitor       # ESP32-C3 đọc MAX30102
-pio run -e audio_test -t upload -t monitor      # test riêng loa và thẻ nhớ
 ```
 
 ## Chạy chương trình camera
@@ -51,7 +50,7 @@ Bỏ `--port` để chạy riêng camera. Khi chương trình camera đang chạ
 | 2 · Cảnh báo | Nhắm mắt ≥ 2 s · ngáp ≥ 2 lần/phút | `warning2.mp3`, lặp sau 8 s |
 | 3 · Nguy hiểm | Nhắm mắt ≥ 4 s (≥ 3 s nếu từ 50 tuổi) · ngủ gật: cúi đầu (gật nhẹ ≥ 15°) và nhắm mắt quá 0,5 s · đang ngủ gật thì mất khỏi camera (gục đầu) · nhắm ≥ 2 s + nhịp tim thấp | `warning3.mp3`, lặp sau 1,5 s |
 
-Chỉ nhận diện và cảnh báo khi có người trước camera: không thấy mặt quá 1 giây thì tạm dừng, xoá trạng thái và tắt cảnh báo (trừ khi đang cúi đầu nhắm mắt rồi mất mặt, coi là gục đầu, vẫn cảnh báo tối đa 10 s). Chỉ cúi đầu nhìn xuống mà mắt vẫn mở thì không cảnh báo. Góc cúi đầu tính so với tư thế bình thường lúc mới ngồi vào, nên phải nhìn thẳng vài giây đầu. PERCLOS (tỉ lệ thời gian nhắm mắt trong 30 giây) chỉ hiển thị, không dùng để cảnh báo. Nhịp tim thấp: giảm ≥ 12% so với nhịp nền (trung vị 20 lần đo đầu) hoặc dưới ngưỡng bình thường.
+Chỉ nhận diện và cảnh báo khi có người trước camera: không thấy mặt quá 1 giây thì tạm dừng, xoá trạng thái và tắt cảnh báo (trừ khi đang cúi đầu nhắm mắt rồi mất mặt, coi là gục đầu, vẫn cảnh báo tối đa 10 s). Chỉ cúi đầu nhìn xuống mà mắt vẫn mở thì không cảnh báo. Góc cúi đầu tính so với tư thế bình thường lúc mới ngồi vào, nên phải nhìn thẳng vài giây đầu. PERCLOS (tỉ lệ thời gian nhắm mắt trong 30 giây) chỉ hiển thị, không dùng để cảnh báo. Nhịp tim đánh giá theo bảng nhịp tim nghỉ theo tuổi và giới tính (tuổi, giới tính ước lượng từ camera và gửi sang ESP32 bằng `@AGE`, `@SEX,<1 nam|2 nữ>`): dưới mức Vận động viên = Thap; VDV · Rat tot · Tot · Kha · Trung binh = bình thường; Dưới TB = Hoi nhanh; Kém = Nhanh. OLED và màn hình laptop dùng chung bảng và nhãn này. Nhịp tim thấp (để cảnh báo): giảm ≥ 12% so với nhịp nền (trung vị 20 lần đo đầu) hoặc ở mức Thap.
 
 ## Giao thức Serial
 
