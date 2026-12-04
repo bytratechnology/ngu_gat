@@ -1,4 +1,4 @@
-mediapipe==0.10.14
+mediapipe>=0.10.14,<0.10.22   # 0.10.14 da bi go khoi PyPI tren Windows; >=0.10.30 bo API solutions.face_mesh
 pyserial>=3.5
 numpy<2
 certifi
